@@ -40,9 +40,10 @@ impl OpDelegate {
         Ok(Self { command })
     }
 
-    pub fn read(&self, reference: &str) -> Result<String> {
-        let output = Command::new(&self.command)
-            .arg("read")
+    pub fn read(&self, reference: &str, account: Option<&str>) -> Result<String> {
+        let output = self
+            .account_command(account)
+            .args(["read", "--no-newline"])
             .arg(reference)
             .output()
             .context("Failed to execute `op read`")?;
@@ -52,15 +53,14 @@ impl OpDelegate {
             bail!("op read failed: {}", stderr);
         }
 
-        let value = String::from_utf8(output.stdout)
-            .context("op read returned non-UTF8 output")?
-            .trim_end()
-            .to_string();
-
-        Ok(value)
+        String::from_utf8(output.stdout).context("op read returned non-UTF8 output")
     }
 
-    pub fn read_batch(&self, references: &[&str]) -> Result<HashMap<String, String>> {
+    pub fn read_batch(
+        &self,
+        references: &[&str],
+        account: Option<&str>,
+    ) -> Result<HashMap<String, String>> {
         if references.is_empty() {
             return Ok(HashMap::new());
         }
@@ -68,7 +68,8 @@ impl OpDelegate {
         let tag = std::process::id();
         let template = build_batch_template(references, tag);
 
-        let mut child = Command::new(&self.command)
+        let mut child = self
+            .account_command(account)
             .arg("inject")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -104,6 +105,14 @@ impl OpDelegate {
         Ok(result)
     }
 
+    fn account_command(&self, account: Option<&str>) -> Command {
+        let mut command = self.command();
+        if let Some(account) = account {
+            command.args(["--account", account]);
+        }
+        command
+    }
+
     pub fn command(&self) -> Command {
         Command::new(&self.command)
     }
@@ -131,13 +140,15 @@ pub(crate) fn parse_batch_output(output: &str, expected: usize, tag: u32) -> Res
     let mut values: Vec<String> = Vec::with_capacity(expected);
     let mut current: Option<Vec<&str>> = None;
 
-    for line in output.lines() {
+    for line in output.split_terminator('\n') {
         match &mut current {
             None => {
                 if line == sentinel(tag, values.len(), false) {
                     current = Some(Vec::new());
                 } else {
-                    bail!("op inject output contains unexpected content outside a sentinel section");
+                    bail!(
+                        "op inject output contains unexpected content outside a sentinel section"
+                    );
                 }
             }
             Some(lines) => {
@@ -215,7 +226,10 @@ mod tests {
         let template = build_batch_template(&refs, 7);
         let output = simulate_inject(&template, &["-----BEGIN KEY-----\nabc\n-----END KEY-----"]);
         let values = parse_batch_output(&output, 1, 7).unwrap();
-        assert_eq!(values, vec!["-----BEGIN KEY-----\nabc\n-----END KEY-----".to_string()]);
+        assert_eq!(
+            values,
+            vec!["-----BEGIN KEY-----\nabc\n-----END KEY-----".to_string()]
+        );
     }
 
     #[test]

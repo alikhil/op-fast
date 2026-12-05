@@ -33,7 +33,7 @@ impl Meta {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        now > self.stored_at + self.ttl_seconds
+        now >= self.stored_at.saturating_add(self.ttl_seconds)
     }
 }
 
@@ -125,7 +125,7 @@ impl Db {
         let rtxn = self.env.read_txn()?;
         let iter = self.db.iter(&rtxn)?;
         for (reference, _) in iter.flatten() {
-            let _ = Self::keyring_delete(reference);
+            Self::keyring_delete(reference)?;
         }
         drop(rtxn);
 

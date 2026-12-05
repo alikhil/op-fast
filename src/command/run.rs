@@ -1,14 +1,11 @@
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::Stdio;
 
 use anyhow::Result;
 use clap::Parser;
 
-use crate::config::Config;
-use crate::delegate::OpDelegate;
-use crate::store::Store;
 use crate::template;
 
 const MASK: &str = "<concealed by 1Password>";
@@ -104,13 +101,20 @@ pub fn execute(args: RunArgs) -> Result<()> {
         }
     }
 
+    let expand =
+        |value: &str| subst::substitute(value, &env_vars).unwrap_or_else(|_| value.to_string());
+    let command_args: Vec<_> = args.command.iter().map(|arg| expand(arg)).collect();
+    let env_vars: HashMap<_, _> = env_vars
+        .iter()
+        .map(|(key, value)| (key.clone(), expand(value)))
+        .collect();
     let mut all_refs: Vec<String> = Vec::new();
 
     for value in env_vars.values() {
         all_refs.extend(template::extract_references(value));
     }
 
-    for arg in &args.command {
+    for arg in &command_args {
         all_refs.extend(template::extract_references(arg));
     }
 
@@ -120,62 +124,18 @@ pub fn execute(args: RunArgs) -> Result<()> {
         .into_iter()
         .collect();
 
-    let config = Config::load()?;
-    let store = Store::open();
-    let delegate = OpDelegate::new()?;
-
-    let mut stored_values: HashMap<String, String> = HashMap::new();
-    let mut uncached_refs: Vec<&str> = Vec::new();
-
-    match &store {
-        Ok(store) => {
-            for ref_str in &references {
-                match store.get(ref_str)? {
-                    Some(value) => {
-                        stored_values.insert(ref_str.clone(), value);
-                    }
-                    None => {
-                        uncached_refs.push(ref_str);
-                    }
-                }
-            }
-        }
-        Err(e) => {
-            log::error!("Store unavailable: {}", e);
-            uncached_refs = references.iter().map(|s| s.as_str()).collect();
-        }
-    }
-
-    if !uncached_refs.is_empty() {
-        log::debug!("Fetching {} uncached references", uncached_refs.len());
-        let fetched = delegate.read_batch(&uncached_refs)?;
-
-        if let Ok(store) = &store {
-            for (ref_str, value) in &fetched {
-                let ttl = config.resolve_ttl(ref_str);
-                store.put(ref_str, value, ttl)?;
-            }
-        }
-
-        stored_values.extend(fetched);
-    }
-
+    let stored_values = crate::resolve::resolve(&references, true)?;
     let resolver = |ref_str: &str| stored_values.get(ref_str).cloned();
 
     let mut resolved_env: HashMap<String, String> = HashMap::new();
     for (key, value) in &env_vars {
-        let resolved = template::resolve_variables(value);
-        let substituted = template::substitute_references(&resolved, resolver);
+        let substituted = template::substitute_references(value, resolver);
         resolved_env.insert(key.clone(), substituted);
     }
 
-    let command_args: Vec<String> = args
-        .command
+    let command_args: Vec<String> = command_args
         .iter()
-        .map(|arg| {
-            let resolved = template::resolve_variables(arg);
-            template::substitute_references(&resolved, resolver)
-        })
+        .map(|arg| template::substitute_references(arg, resolver))
         .collect();
 
     let (program, cmd_args) = command_args
@@ -184,7 +144,7 @@ pub fn execute(args: RunArgs) -> Result<()> {
 
     let secrets: Vec<String> = stored_values.into_values().collect();
 
-    if args.no_masking {
+    if args.no_masking || secrets.iter().all(String::is_empty) {
         let status = std::process::Command::new(program)
             .args(cmd_args)
             .envs(&resolved_env)
@@ -199,36 +159,61 @@ pub fn execute(args: RunArgs) -> Result<()> {
         .stderr(Stdio::piped())
         .spawn()?;
 
-    if let Some(stdout) = child.stdout.take() {
-        let secrets = secrets.clone();
-        std::thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
-                println!("{}", mask_secrets(&line, &secrets));
-            }
-        });
-    }
-
-    if let Some(stderr) = child.stderr.take() {
-        std::thread::spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines().map_while(Result::ok) {
-                eprintln!("{}", mask_secrets(&line, &secrets));
-            }
-        });
-    }
-
-    let status = child.wait()?;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let status = std::thread::scope(|scope| -> Result<_> {
+        let out = scope.spawn(|| mask_stream(stdout, io::stdout().lock(), &secrets));
+        let err = scope.spawn(|| mask_stream(stderr, io::stderr().lock(), &secrets));
+        let status = child.wait()?;
+        out.join().expect("stdout worker panicked")?;
+        err.join().expect("stderr worker panicked")?;
+        Ok(status)
+    })?;
     std::process::exit(status.code().unwrap_or(1));
 }
 
-fn mask_secrets(input: &str, secrets: &[String]) -> String {
-    let mut result = input.to_string();
-    for secret in secrets {
-        if secret.is_empty() {
-            continue;
+fn mask_stream(
+    mut reader: impl Read,
+    mut writer: impl Write,
+    secrets: &[String],
+) -> io::Result<()> {
+    let mut patterns: Vec<_> = secrets
+        .iter()
+        .filter(|s| !s.is_empty())
+        .map(String::as_bytes)
+        .collect();
+    patterns.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let mut chunk = [0; 8192];
+    let mut pending = Vec::new();
+    loop {
+        let count = reader.read(&mut chunk)?;
+        pending.extend_from_slice(&chunk[..count]);
+        let mut output = Vec::new();
+        let mut offset = 0;
+        while offset < pending.len() {
+            let tail = &pending[offset..];
+            // Retain a possible match across reads, including a longer secret
+            // that starts with another cached value.
+            if count > 0
+                && patterns
+                    .iter()
+                    .any(|p| p.len() > tail.len() && p.starts_with(tail))
+            {
+                break;
+            }
+            if let Some(pattern) = patterns.iter().find(|p| tail.starts_with(p)) {
+                output.extend_from_slice(MASK.as_bytes());
+                offset += pattern.len();
+            } else {
+                output.push(tail[0]);
+                offset += 1;
+            }
         }
-        result = result.replace(secret, MASK);
+        writer.write_all(&output)?;
+        writer.flush()?;
+        pending.drain(..offset);
+        if count == 0 {
+            return Ok(());
+        }
     }
-    result
 }

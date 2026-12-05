@@ -4,9 +4,6 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use clap::{Parser, ValueHint};
 
-use crate::config::Config;
-use crate::delegate::OpDelegate;
-use crate::store::Store;
 use crate::template;
 
 fn parse_file_mode(s: &str) -> Result<u32> {
@@ -104,51 +101,12 @@ pub fn execute(args: InjectArgs) -> Result<()> {
     let output = if references.is_empty() {
         resolved
     } else {
-        let config = Config::load()?;
-        let store = Store::open();
-        let delegate = OpDelegate::new()?;
-
-        let mut stored_values = std::collections::HashMap::new();
-        let mut uncached_refs = Vec::new();
-
-        match &store {
-            Ok(store) => {
-                for ref_str in &references {
-                    match store.get(ref_str)? {
-                        Some(value) => {
-                            stored_values.insert(ref_str.clone(), value);
-                        }
-                        None => {
-                            uncached_refs.push(ref_str.as_str());
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                log::error!("Store unavailable: {}", e);
-                uncached_refs = references.iter().map(|s| s.as_str()).collect();
-            }
-        }
-
-        if !uncached_refs.is_empty() {
-            log::debug!("Fetching {} uncached references", uncached_refs.len());
-            let fetched = delegate.read_batch(&uncached_refs)?;
-
-            if let Ok(store) = &store {
-                for (ref_str, value) in &fetched {
-                    let ttl = config.resolve_ttl(ref_str);
-                    store.put(ref_str, value, ttl)?;
-                }
-            }
-
-            stored_values.extend(fetched);
-        }
-
+        let stored_values = crate::resolve::resolve(&references, true)?;
         template::substitute_references(&resolved, |ref_str| stored_values.get(ref_str).cloned())
     };
 
     if let Some(out_file) = &args.out_file {
-        crate::output::write_secret_file(out_file, output.as_bytes(), args.file_mode)?;
+        crate::output::write_secret_file(out_file, output.as_bytes(), args.file_mode, args.force)?;
     } else {
         print!("{}", output);
     }

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -12,6 +12,7 @@ const DEFAULT_TTL: Duration = Duration::from_secs(86400);
 
 #[derive(Debug, Clone)]
 pub struct Config {
+    pub account: Option<String>,
     pub default_ttl: Duration,
     pub ttl_rules: Vec<TtlRule>,
 }
@@ -51,10 +52,21 @@ impl Config {
                 humantime::parse_duration(&env_ttl).context("Invalid OP_FAST_DEFAULT_TTL")?;
         }
 
+        if let Ok(account) = env::var("OP_ACCOUNT") {
+            config.account = Some(account);
+        }
+        config.account = config.account.filter(|account| !account.trim().is_empty());
         Ok(config)
     }
 
     pub fn resolve_ttl(&self, reference: &str) -> Duration {
+        if let Some((_, query)) = reference.split_once('?')
+            && url::form_urlencoded::parse(query.as_bytes()).any(|(name, value)| {
+                name.eq_ignore_ascii_case("attribute") && value.eq_ignore_ascii_case("otp")
+            })
+        {
+            return Duration::ZERO;
+        }
         for rule in &self.ttl_rules {
             if rule.matches(reference) {
                 return rule.ttl;
@@ -79,6 +91,7 @@ impl Config {
         }
 
         Ok(Self {
+            account: raw.account,
             default_ttl,
             ttl_rules,
         })
@@ -100,9 +113,37 @@ impl Config {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawConfig {
+    account: Option<String>,
     #[serde(default)]
     default_ttl: Option<String>,
 
     #[serde(default)]
-    ttl: HashMap<String, String>,
+    ttl: BTreeMap<String, String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn overlapping_rules_follow_lexical_order_and_otp_always_bypasses_cache() {
+        let config = Config::from_raw(
+            toml::from_str(
+                r#"
+            [ttl]
+            "op://prod/*" = "3h"
+            "op://*/ssh/*" = "2m"
+        "#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            config.resolve_ttl("op://prod/ssh/key"),
+            Duration::from_secs(120)
+        );
+        assert_eq!(
+            config.resolve_ttl("op://prod/ssh/key?attribute=otp"),
+            Duration::ZERO
+        );
+    }
 }

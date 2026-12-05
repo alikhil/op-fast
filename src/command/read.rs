@@ -3,10 +3,6 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use clap::{Parser, ValueHint};
 
-use crate::config::Config;
-use crate::delegate::OpDelegate;
-use crate::store::Store;
-
 fn parse_file_mode(s: &str) -> Result<u32> {
     u32::from_str_radix(s, 8).context("Invalid file mode (expected octal)")
 }
@@ -67,28 +63,12 @@ pub struct ReadArgs {
 }
 
 pub fn execute(args: ReadArgs) -> Result<()> {
-    let config = Config::load()?;
-    let store = Store::open();
-    let delegate = OpDelegate::new()?;
-
-    let value = match store {
-        Ok(store) => match store.get(&args.reference)? {
-            Some(value) => value,
-            None => {
-                let value = delegate.read(&args.reference)?;
-                let ttl = config.resolve_ttl(&args.reference);
-                store.put(&args.reference, &value, ttl)?;
-                value
-            }
-        },
-        Err(e) => {
-            log::error!("Store unavailable, delegating to op: {}", e);
-            delegate.read(&args.reference)?
-        }
-    };
+    let reference = crate::template::resolve_variables(&args.reference);
+    let mut values = crate::resolve::resolve(std::slice::from_ref(&reference), false)?;
+    let value = values.remove(&reference).context("Missing read result")?;
 
     if let Some(out_file) = &args.out_file {
-        crate::output::write_secret_file(out_file, value.as_bytes(), args.file_mode)?;
+        crate::output::write_secret_file(out_file, value.as_bytes(), args.file_mode, args.force)?;
     } else if args.no_newline {
         print!("{}", value);
     } else {

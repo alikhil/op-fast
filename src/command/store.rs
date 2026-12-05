@@ -64,7 +64,13 @@ pub fn execute(cmd: StoreCommand) -> Result<()> {
         }
         StoreSubcommand::Clear { reference } => match reference {
             Some(ref_str) => {
-                let deleted = store.delete(&ref_str)?;
+                let config = crate::config::Config::load()?;
+                let key = config
+                    .account
+                    .as_deref()
+                    .map(|account| crate::store::account_key(account, &ref_str))
+                    .unwrap_or(ref_str.clone());
+                let deleted = store.delete(&key)?;
                 if deleted {
                     println!("Deleted: {}", ref_str);
                 } else {

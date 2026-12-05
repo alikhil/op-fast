@@ -4,6 +4,7 @@ mod command;
 mod config;
 mod delegate;
 mod output;
+mod resolve;
 mod store;
 mod template;
 

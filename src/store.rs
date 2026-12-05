@@ -47,6 +47,10 @@ pub struct Store {
     db: Db,
 }
 
+pub fn account_key(account: &str, reference: &str) -> String {
+    format!("v2:{}:{account}:{reference}", account.len())
+}
+
 impl Store {
     pub fn open() -> anyhow::Result<Self> {
         let db = Db::open()?;

@@ -1,33 +1,25 @@
+use fancy_regex::{Captures, Regex};
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
-use fancy_regex::Regex;
+// Match enclosed references first so replacement text is never scanned again.
+// A bare reference may contain internal spaces, but cannot span lines.
+static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+    r"\{\{\s*(op://[^}\r\n]+?)\s*\}\}|(?<![A-Za-z0-9\-+\\.])(op://[A-Za-z0-9%?&=._/\-]+(?: +[A-Za-z0-9%?&=._/\-]+)*)"
+).unwrap()
+});
 
-lazy_static::lazy_static! {
-    static ref UNENCLOSED_REF: Regex = Regex::new(
-        r"(?<![A-Za-z0-9\-+\\.])(op://[A-Za-z0-9\-?_./\s]+)"
-    ).unwrap();
-
-    static ref ENCLOSED_REF: Regex = Regex::new(
-        r"\{\{\s*(op://[^\}]+)\s*\}\}"
-    ).unwrap();
+fn reference<'a>(caps: &Captures<'a>) -> &'a str {
+    caps.get(1).or_else(|| caps.get(2)).unwrap().as_str()
 }
 
 pub fn extract_references(input: &str) -> HashSet<String> {
-    let mut refs = HashSet::new();
-
-    for cap in UNENCLOSED_REF.captures_iter(input).flatten() {
-        if let Some(m) = cap.get(1) {
-            refs.insert(m.as_str().trim().to_string());
-        }
-    }
-
-    for cap in ENCLOSED_REF.captures_iter(input).flatten() {
-        if let Some(m) = cap.get(1) {
-            refs.insert(m.as_str().trim().to_string());
-        }
-    }
-
-    refs
+    REFERENCE
+        .captures_iter(input)
+        .flatten()
+        .map(|caps| reference(&caps).to_owned())
+        .collect()
 }
 
 pub fn resolve_variables(input: &str) -> String {
@@ -38,15 +30,9 @@ pub fn substitute_references<F>(input: &str, resolver: F) -> String
 where
     F: Fn(&str) -> Option<String>,
 {
-    let input = ENCLOSED_REF.replace_all(input, |caps: &fancy_regex::Captures| {
-        let reference = caps.get(1).unwrap().as_str().trim();
-        resolver(reference).unwrap_or_else(|| caps.get(0).unwrap().as_str().to_string())
-    });
-
-    UNENCLOSED_REF
-        .replace_all(&input, |caps: &fancy_regex::Captures| {
-            let reference = caps.get(1).unwrap().as_str().trim();
-            resolver(reference).unwrap_or_else(|| caps.get(0).unwrap().as_str().to_string())
+    REFERENCE
+        .replace_all(input, |caps: &Captures| {
+            resolver(reference(caps)).unwrap_or_else(|| caps.get(0).unwrap().as_str().to_string())
         })
         .into_owned()
 }
