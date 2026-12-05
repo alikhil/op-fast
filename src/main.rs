@@ -42,8 +42,6 @@ struct Cli {
 fn main() -> anyhow::Result<()> {
     env_logger::init();
 
-    store::init()?;
-
     let cli = Cli::parse();
     command::execute(cli.subcommand)
 }

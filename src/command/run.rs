@@ -101,8 +101,13 @@ pub fn execute(args: RunArgs) -> Result<()> {
         }
     }
 
-    let expand =
-        |value: &str| subst::substitute(value, &env_vars).unwrap_or_else(|_| value.to_string());
+    let expand = |value: &str| {
+        if value.contains("op://") {
+            subst::substitute(value, &env_vars).unwrap_or_else(|_| value.to_string())
+        } else {
+            value.to_owned()
+        }
+    };
     let command_args: Vec<_> = args.command.iter().map(|arg| expand(arg)).collect();
     let env_vars: HashMap<_, _> = env_vars
         .iter()

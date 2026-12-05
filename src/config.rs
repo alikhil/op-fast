@@ -62,9 +62,13 @@ impl Config {
     pub fn resolve_ttl(&self, reference: &str) -> Duration {
         if let Some((_, query)) = reference.split_once('?')
             && form_urlencoded::parse(query.as_bytes()).any(|(name, value)| {
-                name.eq_ignore_ascii_case("attribute") && value.eq_ignore_ascii_case("otp")
+                (name.eq_ignore_ascii_case("attribute") || name.eq_ignore_ascii_case("attr"))
+                    && value.eq_ignore_ascii_case("otp")
             })
         {
+            return Duration::ZERO;
+        }
+        if reference.contains('$') {
             return Duration::ZERO;
         }
         for rule in &self.ttl_rules {

@@ -93,22 +93,17 @@ impl Db {
     pub fn put(&self, reference: &str, value: &str, ttl: Duration) -> Result<()> {
         let meta = Meta::new(ttl);
 
-        Self::keyring_put(reference, value)?;
-
         let mut wtxn = self.env.write_txn()?;
-        if let Err(e) = self.db.put(&mut wtxn, reference, &meta) {
-            let _ = Self::keyring_delete(reference);
-            return Err(e.into());
-        }
+        self.db.put(&mut wtxn, reference, &meta)?;
+        Self::keyring_put(reference, value)?;
         wtxn.commit()?;
 
         Ok(())
     }
 
     pub fn delete(&self, reference: &str) -> Result<bool> {
-        let deleted_keyring = Self::keyring_delete(reference)?;
-
         let mut wtxn = self.env.write_txn()?;
+        let deleted_keyring = Self::keyring_delete(reference)?;
         let deleted_meta = self.db.delete(&mut wtxn, reference)?;
         wtxn.commit()?;
 
@@ -118,39 +113,38 @@ impl Db {
     pub fn list(&self) -> Result<Vec<(String, Meta)>> {
         let rtxn = self.env.read_txn()?;
         let iter = self.db.iter(&rtxn)?;
-        let entries: Vec<_> = iter
-            .filter_map(|r| r.ok())
-            .map(|(k, v)| (k.to_string(), v))
-            .collect();
-        Ok(entries)
+        iter.map(|row| {
+            row.map(|(key, value)| (key.to_owned(), value))
+                .map_err(Into::into)
+        })
+        .collect()
     }
 
     pub fn clear(&self) -> Result<()> {
-        let rtxn = self.env.read_txn()?;
-        let iter = self.db.iter(&rtxn)?;
-        for (reference, _) in iter.flatten() {
-            Self::keyring_delete(reference)?;
-        }
-        drop(rtxn);
-
         let mut wtxn = self.env.write_txn()?;
+        for entry in self.db.iter(&wtxn)? {
+            Self::keyring_delete(entry?.0)?;
+        }
         self.db.clear(&mut wtxn)?;
         wtxn.commit()?;
-
         Ok(())
     }
 
     pub fn gc(&self) -> Result<usize> {
-        let entries = self.list()?;
-        let mut deleted = 0;
-
-        for (reference, meta) in &entries {
+        let mut wtxn = self.env.write_txn()?;
+        let mut expired = Vec::new();
+        for entry in self.db.iter(&wtxn)? {
+            let (reference, meta) = entry?;
             if meta.is_expired() {
-                self.delete(reference)?;
-                deleted += 1;
+                expired.push(reference.to_owned());
             }
         }
-
+        for reference in &expired {
+            Self::keyring_delete(reference)?;
+            self.db.delete(&mut wtxn, reference)?;
+        }
+        wtxn.commit()?;
+        let deleted = expired.len();
         if deleted > 0 {
             log::info!("GC removed {} expired entries", deleted);
         }

@@ -53,6 +53,7 @@ pub fn account_key(account: &str, reference: &str) -> String {
 
 impl Store {
     pub fn open() -> anyhow::Result<Self> {
+        init()?;
         let db = Db::open()?;
         let store = Self { db };
 

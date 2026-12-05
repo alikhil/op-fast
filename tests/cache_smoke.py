@@ -26,8 +26,10 @@ with (root/'calls').open('a') as f:
 def value(ref):
     return {'empty': '', 'multi': 'first\\r\\nsecond  \\n', 'account': account}.get(ref.split('/')[-1], ref)
 if args[0] == 'read':
-    assert args[1] == '--no-newline'
-    sys.stdout.buffer.write(value(args[2]).encode())
+    if args[1] == '--no-newline':
+        sys.stdout.buffer.write(value(args[2]).encode())
+    else:  # upstream binary used by the optional migration check
+        print(value(args[1]))
 elif args[0] == 'inject':
     for line in sys.stdin.buffer:
         ref = line.decode().rstrip('\\n')
@@ -44,10 +46,16 @@ else:
                               env=env | (more or {}), check=True, timeout=15).stdout
     def calls():
         return (root / "calls").read_text().splitlines()
-    ref = "op://test/item/account"
+    ref = f"op://test/{account}/account"
     multi = "op://test/item/multi"
     empty = "op://test/item/empty"
     try:
+        if len(sys.argv) > 2:
+            legacy = subprocess.run([sys.argv[2], "read", "-n", ref], env=env,
+                                    capture_output=True, check=True, timeout=15)
+            assert legacy.stdout == b"unscoped"
+            assert ref.encode() in call("store", "list")
+            (root / "calls").write_text("")
         for _ in range(11):
             assert call("read", "-n", ref) == account.encode()
         assert calls() == ["read"]
@@ -79,6 +87,27 @@ else:
         assert result.stdout == b"<concealed by 1Password>!"
         assert result.stderr == b"<concealed by 1Password>?"
         assert len(calls()) == 10
+        # Both sets of auth credentials and an unpinned session bypass existing entries.
+        for extra in ({"OP_SERVICE_ACCOUNT_TOKEN": "synthetic"}, {"OP_ACCOUNT": ""}):
+            assert call("read", "-n", ref, more=extra) == b"unscoped"
+        # A config-file pin also works when OP_ACCOUNT is absent.
+        del env["OP_ACCOUNT"]
+        (root / "config").write_text(f'account = "{account}"\n')
+        assert call("read", "-n", ref) == account.encode()
+        before = len(calls())
+        for _ in range(2):
+            call("read", ref + "?attr=otp")
+        assert len(calls()) == before + 2
+        for cmd, data in ((["read", multi], None), (["inject"], template)):
+            destination = root / cmd[0]
+            call(*cmd, "-o", str(destination), data=data)
+            assert destination.stat().st_mode & 0o777 == 0o600
+            destination.write_bytes(b"keep")
+            refused = subprocess.run([binary, *cmd, "-o", str(destination)], env=env,
+                                     input=data, capture_output=True, timeout=15)
+            assert refused.returncode and destination.read_bytes() == b"keep"
+            call(*cmd, "-o", str(destination), "--force", "--file-mode", "640", data=data)
+            assert destination.stat().st_mode & 0o777 == 0o640
     finally:
         call("store", "clear")
     print("Cross-process cache, TTL, batch, account isolation and masking passed.")
