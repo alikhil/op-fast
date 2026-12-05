@@ -1,48 +1,19 @@
-# op-fast: Speed up your 1Password CLI
+# op-fast
 
-`op-fast` is a proxy for the [1Password CLI], to make secret access much faster, like instantly ⚡
+A local cache for 1Password CLI secret references. The first read calls `op`. Repeated reads within the TTL use the OS keyring. The default TTL is one day. The cache is available to local processes with access to that keyring, including while 1Password is locked.
 
-```
-Benchmark 1: op read "op://Employee/Test Note/test"
-  Time (mean ± σ):      2.031 s ±  0.032 s    [User: 0.072 s, System: 0.052 s]
-  Range (min … max):    1.980 s …  2.062 s    5 runs
+## Install this fork
 
-Benchmark 2: op-fast read "op://Employee/Test Note/test"
-  Time (mean ± σ):      22.6 ms ±   1.7 ms    [User: 4.9 ms, System: 4.1 ms]
-  Range (min … max):    21.2 ms …  25.2 ms    5 runs
+From the checkout, with Rust and 1Password CLI installed:
 
-Summary
-  op-fast read "op://Employee/Test Note/test" ran
-   90.00 ± 6.91 times faster than op read "op://Employee/Test Note/test"
+```sh
+cargo install --path . --locked
+op account list
 ```
 
-It leverages OS keyrings to cache secrets that have already been fetched. To make it fast re-access without requiring re-authentication or network roundtrips.
+Set `account` in `~/.config/op-fast/config.toml` to your 1Password account ID or sign-in address, or set `OP_ACCOUNT` in the environment. Without an explicit account, requests go directly to the CLI. Service-account and Connect sessions also bypass this local cache.
 
-## Features
-
-- **Offline access**: Secrets cached in OS keyring (macOS Keychain, Linux keyutils)
-- **Configurable TTL**: Set default expiration or per-secret patterns
-- **Full CLI compatibility**: Drop-in replacement for `op` command
-
-## Installation
-
-Check out the [releases page](https://github.com/cometkim/op-fast/releases) for pre-built binaries.
-
-You can install it using Homebrew:
-
-```bash
-brew install cometkim/tap/op-fast
-```
-
-Or from source:
-
-```bash
-cargo install op-fast
-```
-
-## Usage
-
-Basic usage is same with the original [1Password CLI].
+Use `op-fast read`, `inject`, or `run` for cached references. Other subcommands such as `item get` are forwarded to `op`. Unsupported flags on the three implemented commands may require calling `op` directly.
 
 ### read
 
@@ -143,6 +114,8 @@ alias op=op-fast
 Configuration file: `~/.config/op-fast/config.toml`
 
 ```toml
+account = "your-account-id"
+
 # Default TTL for cached secrets (default: 1day)
 default_ttl = "1day"
 
@@ -153,10 +126,14 @@ default_ttl = "1day"
 "op://*/ssh/*" = "30days"
 ```
 
+Overlapping TTL patterns are matched in lexical order. The first match wins. A zero TTL or an OTP attribute bypasses cache reads and writes. Entries from older, unscoped versions are ignored and can be removed with `op-fast store clear`. That command clears all accounts in the store. A clear with a reference applies to the selected account.
+
 ### Environment Variables
 
 | Variable | Description |
 |----------|-------------|
+| `OP_ACCOUNT` | Select the CLI account and override the configured account |
+| `OP_FAST_COMMAND` | Path to the original CLI binary |
 | `OP_FAST_CONFIG` | Custom config file path |
 | `OP_FAST_STORE_DIR` | Custom cache directory |
 | `OP_FAST_DEFAULT_TTL` | Override default TTL (e.g., `12h`, `1day`) |
@@ -170,18 +147,16 @@ Human-readable duration format:
 - `1day` - 1 day
 - `1w` - 1 week
 
-## How It Works
+## Storage and verification
 
-1. Cache layer: LMDB stores cache metadata (TTL, timestamps), OS keyring stores secret values
-4. Batch fetching: Multiple uncached secrets fetched in a single `op inject` call
-2. Automatic GC: Expired entries cleaned up with 10% probability on each invocation
+LMDB stores references, account identifiers, timestamps and TTLs. The OS keyring holds the values. On a batch miss, one `op inject` call fetches all missing fields. Use `--force` when replacing an output file. New output files default to mode `0600`.
 
-## Security
+Run `cargo test --locked` for unit tests. On a machine with a working native keyring, run `python3 tests/cache_smoke.py ~/.cargo/bin/op-fast` for a cross-process check using a fake CLI and disposable credentials.
 
-Secrets stored in OS-native keyring (encrypted at rest)
+## Credits
+
+Based on [cometkim/op-fast](https://github.com/cometkim/op-fast). Chris Herold contributed the upstream [file permissions fix](https://github.com/cometkim/op-fast/pull/17) and [batch parsing fix](https://github.com/cometkim/op-fast/pull/18).
 
 ## License
 
 MIT
-
-[1Password CLI]: https://developer.1password.com/docs/cli
