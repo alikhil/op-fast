@@ -14,7 +14,7 @@ pub fn resolve(references: &[String], batch: bool) -> Result<HashMap<String, Str
     if references.is_empty() {
         return Ok(values);
     }
-    let config = Config::load()?;
+    let config = Config::current()?;
     let token_auth = [
         "OP_SERVICE_ACCOUNT_TOKEN",
         "OP_CONNECT_TOKEN",

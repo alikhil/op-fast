@@ -4,6 +4,7 @@ mod command;
 mod config;
 mod delegate;
 mod output;
+mod request_log;
 mod resolve;
 mod store;
 mod template;
@@ -42,6 +43,8 @@ struct Cli {
 fn main() -> anyhow::Result<()> {
     env_logger::init();
 
-    let cli = Cli::parse();
+    let parsed = Cli::try_parse();
+    request_log::record(parsed.as_ref().ok().map(|cli| &cli.subcommand));
+    let cli = parsed.unwrap_or_else(|error| error.exit());
     command::execute(cli.subcommand)
 }

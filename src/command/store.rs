@@ -64,7 +64,7 @@ pub fn execute(cmd: StoreCommand) -> Result<()> {
         }
         StoreSubcommand::Clear { reference } => match reference {
             Some(ref_str) => {
-                let config = crate::config::Config::load()?;
+                let config = crate::config::Config::current()?;
                 let key = config
                     .account
                     .as_deref()

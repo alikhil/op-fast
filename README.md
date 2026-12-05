@@ -128,6 +128,28 @@ default_ttl = "1day"
 
 Overlapping TTL patterns are matched in lexical order. The first match wins. A zero TTL or an OTP attribute bypasses cache reads and writes. Entries from older, unscoped versions are ignored and can be removed with `op-fast store clear`. That command clears all accounts in the store. A clear with a reference applies to the selected account.
 
+### Optional request log
+
+To record invocations persistently, add a top-level setting to `~/.config/op-fast/config.toml`, before `[ttl]`. Use an absolute path:
+
+```toml
+request_log = "/absolute/path/to/op-fast/requests.jsonl"
+```
+
+For one shell session or script, set `OP_FAST_LOG_FILE`. It overrides the config. An empty value disables logging for that process and its children. With neither setting, the log is disabled.
+
+```sh
+export OP_FAST_LOG_FILE="$HOME/.local/state/op-fast/requests.jsonl"
+op-fast --version
+tail -n 1 "$OP_FAST_LOG_FILE" | jq .
+```
+
+Each JSON line records a UTC timestamp, effective user ID, PID, parent PID, working directory, up to four live ancestor processes (nearest first), and structured request arguments. Caller attribution is best-effort: when an interpreter exposes its script operand, the log includes the filename. A shell that used `exec`, an inline command, or an inaccessible parent may leave no script name.
+
+For `read` and `store clear`, the log includes the reference without its query string. For `inject` and `run`, it includes file paths and options. For `run`, it also includes the program, a recognizable interpreter script and the argument count. Passthrough calls retain recognized command and option names and redact other arguments. Secret values, command output, environment contents and inline script bodies are excluded. Vault, item and file names are visible to the log owner.
+
+New logs use mode `0600`. A logging failure emits a warning on stderr and the requested command continues. Each invocation opens the file anew, so it can be rotated by renaming it.
+
 ### Environment Variables
 
 | Variable | Description |

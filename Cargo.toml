@@ -1,6 +1,6 @@
 [package]
 name = "op-fast"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "1Password CLI proxy for instant access to secrets"
 homepage = "https://github.com/alikhil/op-fast"
@@ -8,6 +8,9 @@ repository = "https://github.com/alikhil/op-fast.git"
 license = "MIT"
 
 [dependencies]
+libc = "0.2"
+serde_json = "1"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 tempfile = "3"
 anyhow = "1"
 clap = { version = "4.5", features = ["derive"] }

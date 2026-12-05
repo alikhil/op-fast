@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -13,6 +14,7 @@ const DEFAULT_TTL: Duration = Duration::from_secs(86400);
 #[derive(Debug, Clone)]
 pub struct Config {
     pub account: Option<String>,
+    pub request_log: Option<PathBuf>,
     pub default_ttl: Duration,
     pub ttl_rules: Vec<TtlRule>,
 }
@@ -35,7 +37,14 @@ impl TtlRule {
 }
 
 impl Config {
-    pub fn load() -> Result<Self> {
+    pub fn current() -> Result<&'static Self> {
+        static CONFIG: LazyLock<Result<Config>> = LazyLock::new(Config::load);
+        CONFIG
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error:#}"))
+    }
+
+    fn load() -> Result<Self> {
         let config_path = Self::config_path()?;
 
         let raw = if config_path.exists() {
@@ -96,6 +105,7 @@ impl Config {
 
         Ok(Self {
             account: raw.account,
+            request_log: raw.request_log,
             default_ttl,
             ttl_rules,
         })
@@ -117,6 +127,7 @@ impl Config {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawConfig {
+    request_log: Option<PathBuf>,
     account: Option<String>,
     #[serde(default)]
     default_ttl: Option<String>,
