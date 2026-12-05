@@ -10,7 +10,7 @@ static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
 ).unwrap()
 });
 
-fn reference<'a>(caps: &Captures<'a>) -> &'a str {
+fn reference<'a>(caps: &Captures<'a, str>) -> &'a str {
     caps.get(1).or_else(|| caps.get(2)).unwrap().as_str()
 }
 
@@ -31,7 +31,7 @@ where
     F: Fn(&str) -> Option<String>,
 {
     REFERENCE
-        .replace_all(input, |caps: &Captures| {
+        .replace_all(input, |caps: &Captures<'_, str>| {
             resolver(reference(caps)).unwrap_or_else(|| caps.get(0).unwrap().as_str().to_string())
         })
         .into_owned()

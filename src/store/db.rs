@@ -39,7 +39,7 @@ impl Meta {
 
 pub struct Db {
     env: Env,
-    db: Database<heed::types::Str, heed::types::SerdeBincode<Meta>>,
+    db: Database<'static, heed::types::Str, heed::types::SerdeBincode<Meta>>,
 }
 
 impl Db {
@@ -54,9 +54,13 @@ impl Db {
                 .open(&path)?
         };
 
-        let mut wtxn = env.write_txn()?;
-        let db = env.create_database(&mut wtxn, None)?;
-        wtxn.commit()?;
+        let db = env
+            .create_databases_and_commit(env.write_txn()?, |opener, txn| {
+                opener
+                    .create_database(txn, None)
+                    .map(heed::CommitOrAbort::<_, ()>::Commit)
+            })?
+            .unwrap_commit();
 
         Ok(Self { env, db })
     }
